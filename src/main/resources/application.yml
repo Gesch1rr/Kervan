@@ -56,6 +56,7 @@ kervan:
     ttl:
       categories: 1h
       products: 5m
+      product-counts: 1m  # also evicted on create/delete/category change; the TTL covers a missed eviction
   jwt:
     issuer: kervan
     access-token-ttl: 15m
