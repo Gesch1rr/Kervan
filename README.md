@@ -8,10 +8,10 @@ Kervan is an e-commerce backend with users, auth, products and categories, cart,
 
 - Modular monolith with enforced boundaries: `auth`, `user`, `product`, `cart`, `order`, `common`. `ModularityTest` fails the build on a forbidden dependency or a cycle.
 - Checkout correctness under concurrency: conditional stock update plus `CHECK (stock >= 0)`, ordered locks, and one transaction. With 100 buyers and stock 25 across three replicas: exactly 25 orders, 75 rejected, final stock 0.
-- Horizontal scaling measured: at 1200 req/s browse p95 is 16 ms on 1 replica and 5 ms on 3. At 2000 req/s one replica is saturated at 357 ms with 16% of load not served, while three replicas serve all at 6 ms.
+- Horizontal scaling measured on Google Cloud: one replica (1 CPU) serves 600 req/s with a browse p95 of 14 ms and is saturated at 900. Three replicas serve 2000 req/s at 9 ms with nothing dropped.
 - Post-commit `OrderCreatedEvent` with an idempotent consumer (`INSERT ... ON CONFLICT DO NOTHING`), 3 retries, then a dead-letter queue.
 - Auth with 15-minute JWT access tokens and opaque refresh tokens stored as SHA-256 hashes and rotated on use. Reuse revokes all sessions.
-- Tests: 33 unit tests without Docker and 133 integration tests with Testcontainers. Concurrency cases are tested directly, and CI runs `./mvnw verify`.
+- Tests: 33 unit tests without Docker and 137 integration tests with Testcontainers. Concurrency cases are tested directly, and CI runs `./mvnw verify`.
 
 ## Architecture
 
@@ -57,7 +57,7 @@ Modules are top-level packages under `com.eyup.kervan`: `auth`, `user`, `product
 
 6. **Refresh tokens are rotated.** Access tokens are short-lived JWTs (15 min); refresh tokens are opaque, stored only as SHA-256 hashes, and rotated on every use. Reusing an old refresh token revokes all of the user's sessions.
 
-7. **Redis caching evicts after commit.** Product details and the category list are cached with TTLs. Entries are evicted after the transaction commits, and writes are synchronous because Spring Data Redis 4 writes asynchronously by default, which caused stale reads in CI.
+7. **Redis caching evicts after commit.** Product details, the category list and the product list's total count (overall and per category) are cached with TTLs. Entries are evicted after the transaction commits, and writes are synchronous because Spring Data Redis 4 writes asynchronously by default, which caused stale reads in CI.
 
 8. **Errors use ProblemDetail.** Errors are RFC 9457 ProblemDetail JSON with a stable `code` field, such as `INSUFFICIENT_STOCK` or `ORDER_NOT_CANCELLABLE`.
 
@@ -100,7 +100,7 @@ Spring Boot Docker Compose support starts PostgreSQL, Redis, and RabbitMQ from `
 
 ## Tests
 
-`./mvnw test` runs 33 unit tests, including the module boundary check, without Docker. `./mvnw verify` also runs 133 integration tests against real PostgreSQL, Redis, and RabbitMQ via Testcontainers; all integration tests share one Spring context.
+`./mvnw test` runs 33 unit tests, including the module boundary check, without Docker. `./mvnw verify` also runs 137 integration tests against real PostgreSQL, Redis, and RabbitMQ via Testcontainers; all integration tests share one Spring context.
 
 Concurrency is tested directly: concurrent checkouts on the last items, opposite lock order, double submit, concurrent cancels, concurrent cart edits, duplicate messages, and poison messages. Key tests were checked by deliberately breaking the code and confirming they fail.
 
@@ -114,16 +114,18 @@ CI (`.github/workflows/ci.yml`, workflow name `CI`) runs `./mvnw verify` on ever
 docker compose -f compose.yaml -f compose.scale.yaml -p kervan-scale up --build --scale app=3
 ```
 
-The database was seeded with 100k users, 20k products, and 300k orders. Measured on one laptop, each replica limited to 1 CPU:
+The tests ran on Google Cloud with separate VMs for k6, nginx, the data services and each app replica. Every replica is limited to 1 CPU and 768 MB. The database was seeded with 100k users, 20k products, and 300k orders.
 
-| Load | 1 replica | 3 replicas |
+| Load | 1 replica: browse p95 | 3 replicas: browse p95 |
 | --- | --- | --- |
-| 1200 req/s: browse p95 | 16 ms | 5 ms |
-| 2000 req/s: browse p95 | 357 ms (saturated, 16% of load not served) | 6 ms (all served) |
+| 600 req/s | 14 ms | not run |
+| 1200 req/s | 822 ms (saturated, 19% of load not served) | 7 ms (all served) |
+| 2000 req/s | 833 ms (saturated, 45% of load not served) | 9 ms (all served) |
+| 3000 req/s | not run | 814 ms (saturated, 10% of load not served) |
 
 Stock contention: 100 buyers, stock 25, three replicas -> exactly 25 orders, 75 rejected, final stock 0.
 
-Capacity reasoning: 100k daily users with 10k active in the peak hour is roughly 330 req/s (one request per user every 30 s) to 2,000 req/s (every 5 s). These are laptop numbers, not production numbers.
+Capacity reasoning: 100k daily users with 10k active in the peak hour is roughly 330 req/s (one request per user every 30 s) to 2,000 req/s (every 5 s). One replica covers the lower estimate and three cover the upper one.
 
 Details are in [load-tests/README.md](load-tests/README.md).
 
