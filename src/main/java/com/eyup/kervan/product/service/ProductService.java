@@ -21,6 +21,7 @@ import com.eyup.kervan.product.repository.ProductSpecifications;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -50,6 +51,7 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final CategoryRepository categoryRepository;
     private final ProductMapper productMapper;
+    private final ProductCountCache productCounts;
 
     public PageResponse<ProductResponse> list(ProductFilter filter, Pageable pageable) {
         for (Sort.Order order : pageable.getSort()) {
@@ -62,10 +64,20 @@ public class ProductService {
         if (filter.categoryId() != null) {
             specs.add(ProductSpecifications.inCategory(filter.categoryId()));
         }
-        if (StringUtils.hasText(filter.q())) {
+        boolean textSearch = StringUtils.hasText(filter.q());
+        if (textSearch) {
             specs.add(ProductSpecifications.nameContains(filter.q().trim()));
         }
-        return PageResponse.from(productRepository.findAll(Specification.allOf(specs), pageable).map(productMapper::toResponse));
+        Specification<Product> spec = Specification.allOf(specs);
+        List<ProductResponse> content = productRepository.findPage(spec, pageable).stream()
+                .map(productMapper::toResponse)
+                .toList();
+        // The total comes from Redis unless a search term is involved; see ProductCountCache.
+        long total = textSearch
+                ? productRepository.count(spec)
+                : productCounts.countActive(filter.categoryId()).total();
+        // PageImpl raises a too-low total when this page holds rows beyond it, so a stale count cannot hide them.
+        return PageResponse.from(new PageImpl<>(content, pageable, total));
     }
 
     // Only found, active products are cached: exceptions are never cached, so a 404 is not remembered.
@@ -101,6 +113,7 @@ public class ProductService {
         Category category = findCategory(request.categoryId());
         Product product = productRepository.save(
                 new Product(name, slug, request.description(), request.price(), request.stock(), category));
+        productCounts.evict(category.getId());
         return productMapper.toResponse(product);
     }
 
@@ -117,7 +130,12 @@ public class ProductService {
         if (productRepository.existsBySlugAndIdNot(slug, id)) {
             throw new ProductAlreadyExistsException();
         }
+        Long oldCategoryId = product.getCategory().getId();
         product.update(name, slug, request.description(), request.price(), findCategory(request.categoryId()));
+        if (!oldCategoryId.equals(request.categoryId())) {
+            productCounts.evict(oldCategoryId);
+            productCounts.evict(request.categoryId());
+        }
         // flush now so the response carries the incremented version
         productRepository.flush();
         return productMapper.toResponse(product);
@@ -127,7 +145,9 @@ public class ProductService {
     @CacheEvict(cacheNames = CACHE_NAME, key = "#id")
     public void delete(Long id) {
         // soft delete; order history keeps pointing at the product
-        findProduct(id).deactivate();
+        Product product = findProduct(id);
+        product.deactivate();
+        productCounts.evict(product.getCategory().getId());
     }
 
     // Joins the caller's transaction (checkout), so a later failure rolls the stock change back too.

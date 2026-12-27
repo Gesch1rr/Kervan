@@ -21,6 +21,10 @@ spring:
   cache:
     type: redis  # key prefix, TTLs and serializer are set in CacheConfig
   data:
+    redis:
+      # the cache is optional, so a slow Redis must not hold requests (default: 60 s)
+      timeout: 500ms
+      connect-timeout: 500ms
     web:
       pageable:
         default-page-size: 20
@@ -54,8 +58,9 @@ kervan:
   cache:
     default-ttl: 10m
     ttl:
-      categories: 1h
+      categories: 10m
       products: 5m
+      product-counts: 1m  # also evicted on create/delete/category change; the TTL covers a missed eviction
   jwt:
     issuer: kervan
     access-token-ttl: 15m
