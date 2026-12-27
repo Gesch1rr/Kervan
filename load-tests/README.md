@@ -46,7 +46,7 @@ Measured on 2026-12-27 on Google Cloud (europe-west4-a, N2 VMs, Ubuntu 24.04), o
 | app x 3 | n2-standard-2 | one app replica each, limited to 1 CPU and 768 MB |
 | data | n2-standard-4 | PostgreSQL, Redis, RabbitMQ |
 
-The k6 scripts, the seed and the nginx settings are the ones in this repository; nginx got the replica addresses as a fixed list. The replicas were warmed up until JIT compilation used only a few percent of the CPU. The JVM heap was set to 50% of the container memory (`-XX:MaxRAMPercentage=50`), see the memory note below.
+The k6 scripts, the seed and the nginx settings are the ones in this repository; nginx got the replica addresses as a fixed list. The replicas were warmed up until JIT compilation used only a few percent of the CPU. The JVM heap was 50% of the container memory, as in the `Dockerfile`; see the memory note below.
 
 Browse + checkout (browse ramps to the peak rate, checkout runs 20 VUs throughout). Failed requests were 0% in every run.
 
@@ -97,7 +97,7 @@ An index does not solve this, because the unfiltered count matches almost every 
 ## Caveats and known limits
 
 - The load is synthetic, each run lasts 3 minutes, and most rates were run once. Treat the numbers as a comparison, not a guarantee.
-- Memory: the Docker image gives the heap 75% of the container memory. With 768 MB and no swap, the container ran out of memory and was killed during warm-up. It was stable at 50%, with peaks around 720 MB.
+- Memory: the Docker image gives the heap 50% of the container memory. Peaks were around 720 MB of the 768 MB limit, so there is little room left. With a 75% heap and no swap, the container ran out of memory and was killed during warm-up.
 - Not measured here: the event consumer under load (that each order is confirmed once is covered by the integration tests, not by these runs).
 - Each replica opens up to 20 database connections; replicas x 20 + headroom must stay below PostgreSQL `max_connections` (set to 200 in `compose.scale.yaml`). With many more replicas a connection pooler (PgBouncer) or read replicas would be needed.
 - Product search (the `q` parameter) uses `LIKE` on `lower(name)` without a trigram index, so it scans the products table; a `pg_trgm` GIN index would be the fix. The load test does not exercise search for this reason.
