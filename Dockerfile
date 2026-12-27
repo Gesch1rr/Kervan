@@ -37,7 +37,9 @@ COPY --from=build /workspace/extracted/application/ ./
 USER kervan
 
 ENV SPRING_PROFILES_ACTIVE=prod
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
+# Half of the container memory for the heap. Metaspace, code cache and buffers need the rest: with 75% a
+# 768 MB container without swap ran out of memory under load.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:+ExitOnOutOfMemoryError"
 EXPOSE 8080
 
 ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
