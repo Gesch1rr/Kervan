@@ -11,7 +11,7 @@ Kervan is an e-commerce backend with users, auth, products and categories, cart,
 - Horizontal scaling measured on Google Cloud: one replica (1 CPU) serves 600 req/s with a browse p95 of 14 ms and is saturated at 900. Three replicas serve 2000 req/s at 9 ms with nothing dropped.
 - Post-commit `OrderCreatedEvent` with an idempotent consumer (`INSERT ... ON CONFLICT DO NOTHING`), 3 retries, then a dead-letter queue.
 - Auth with 15-minute JWT access tokens and opaque refresh tokens stored as SHA-256 hashes and rotated on use. Reuse revokes all sessions.
-- Tests: 33 unit tests without Docker and 137 integration tests with Testcontainers. Concurrency cases are tested directly, and CI runs `./mvnw verify`.
+- Tests: 37 unit tests without Docker and 140 integration tests with Testcontainers. Concurrency cases are tested directly, and CI runs `./mvnw verify`.
 
 ## Architecture
 
@@ -57,7 +57,7 @@ Modules are top-level packages under `com.eyup.kervan`: `auth`, `user`, `product
 
 6. **Refresh tokens are rotated.** Access tokens are short-lived JWTs (15 min); refresh tokens are opaque, stored only as SHA-256 hashes, and rotated on every use. Reusing an old refresh token revokes all of the user's sessions.
 
-7. **Redis caching evicts after commit.** Product details, the category list and the product list's total count (overall and per category) are cached with TTLs. Entries are evicted after the transaction commits, and writes are synchronous because Spring Data Redis 4 writes asynchronously by default, which caused stale reads in CI.
+7. **Redis caching evicts after commit.** Product details, the category list and the product list's total count (overall and per category) are cached with TTLs. Entries are evicted after the transaction commits, and writes are synchronous because Spring Data Redis 4 writes asynchronously by default, which caused stale reads in CI. The cache is optional: if Redis is down, reads go to PostgreSQL, checkout still works, and Redis commands time out after 500 ms.
 
 8. **Errors use ProblemDetail.** Errors are RFC 9457 ProblemDetail JSON with a stable `code` field, such as `INSUFFICIENT_STOCK` or `ORDER_NOT_CANCELLABLE`.
 
@@ -100,7 +100,7 @@ Spring Boot Docker Compose support starts PostgreSQL, Redis, and RabbitMQ from `
 
 ## Tests
 
-`./mvnw test` runs 33 unit tests, including the module boundary check, without Docker. `./mvnw verify` also runs 137 integration tests against real PostgreSQL, Redis, and RabbitMQ via Testcontainers; all integration tests share one Spring context.
+`./mvnw test` runs 37 unit tests, including the module boundary check, without Docker. `./mvnw verify` also runs 140 integration tests against real PostgreSQL, Redis, and RabbitMQ via Testcontainers; all integration tests share one Spring context.
 
 Concurrency is tested directly: concurrent checkouts on the last items, opposite lock order, double submit, concurrent cancels, concurrent cart edits, duplicate messages, and poison messages. Key tests were checked by deliberately breaking the code and confirming they fail.
 
@@ -133,6 +133,7 @@ Details are in [load-tests/README.md](load-tests/README.md).
 
 - No transactional outbox. An event can be lost if RabbitMQ is down right after the commit.
 - Product text search has no trigram index.
+- If an eviction is lost while Redis is unreachable, an old cache entry can be served until its TTL ends (at most 10 minutes).
 - No rate limiting on login.
 - Expired refresh tokens are not cleaned up by a job.
 - With many replicas, a connection pooler such as PgBouncer would be needed.
